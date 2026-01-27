@@ -1,58 +1,80 @@
 <template>
   <div class="app-container">
-    <nav class="nav-bar">
-      <div class="logo">🎓 AI English Agent</div>
-      <div class="links">
-        <router-link to="/">学习大厅</router-link>
-        <router-link to="/admin">后台数据</router-link>
-        <router-link to="/profile">👤 个人中心</router-link>
-      </div>
-    </nav>
+    
+    <LoginView 
+      v-if="currentView === 'login'" 
+      @login="handleLogin" 
+    />
+    
+    <HomeView 
+      v-else-if="currentView === 'home'" 
+      @logout="handleLogout" 
+      @navigate="navigateTo"
+    />
 
-    <div class="page-view">
-      <router-view />
-    </div>
+    <AdminView 
+      v-else-if="currentView === 'admin'" 
+      @navigate="navigateTo"
+    />
+
+    <ProfileView 
+      v-else-if="currentView === 'profile'" 
+      @navigate="navigateTo"
+    />
+    
   </div>
 </template>
 
 <script setup>
-// 这里必须保留一个 script 标签，哪怕是空的，否则有些编译器会报错
+import { ref, onMounted } from 'vue';
+
+// 引入组件
+import LoginView from './views/LoginView.vue';
+import HomeView from './views/HomeView.vue';
+import AdminView from './views/AdminView.vue';
+import ProfileView from './views/ProfileView.vue';
+
+// 状态管理
+const currentView = ref('login'); // 默认显示登录页
+
+// 初始化：检查是否有登录缓存
+onMounted(() => {
+  const user = localStorage.getItem('user');
+  if (user) {
+    currentView.value = 'home'; // 如果有缓存，直接进主页
+  }
+});
+
+// --- 事件处理 ---
+
+// 🔥 修正：处理登录成功
+function handleLogin(userData) {
+  console.log("App收到登录信号:", userData);
+  // 确保数据存入本地 (双重保险)
+  localStorage.setItem('user', JSON.stringify(userData));
+  // 切换视图
+  currentView.value = 'home';
+}
+
+// 处理退出
+function handleLogout() {
+  localStorage.removeItem('user');
+  currentView.value = 'login';
+}
+
+// 统一跳转函数
+function navigateTo(pageName) {
+  console.log("跳转到:", pageName);
+  currentView.value = pageName;
+}
 </script>
 
 <style>
-/* 全局基础样式 */
-body { margin: 0; padding: 0; font-family: 'PingFang SC', sans-serif; background-color: #f4f8fb; }
-a { text-decoration: none; }
-
-/* 导航栏样式 */
-.nav-bar {
-  background: #2c3e50;
-  height: 60px;
-  padding: 0 30px;
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  color: white;
-  box-shadow: 0 2px 10px rgba(0,0,0,0.1);
-  position: sticky;
-  top: 0;
-  z-index: 100;
-}
-
-.logo { font-size: 18px; font-weight: bold; }
-
-.links { display: flex; gap: 20px; }
-.links a { 
-  color: #bdc3c7; 
-  font-size: 14px; 
-  transition: 0.3s; 
-  padding: 5px 10px;
-  border-radius: 4px;
-}
-.links a:hover { color: white; background: rgba(255,255,255,0.1); }
-.links a.router-link-active { color: #42b983; font-weight: bold; }
-
-.page-view {
-  min-height: calc(100vh - 60px); /* 减去导航栏高度 */
+/* 全局样式 */
+body { 
+  margin: 0; 
+  padding: 0; 
+  font-family: 'PingFang SC', 'Microsoft YaHei', sans-serif; 
+  background-color: #f0f2f5;
 }
 </style>

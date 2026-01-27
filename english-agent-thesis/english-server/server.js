@@ -1,4 +1,3 @@
-// server.js
 const express = require('express');
 const mysql = require('mysql2');
 const cors = require('cors');
@@ -8,125 +7,174 @@ const app = express();
 app.use(cors());
 app.use(bodyParser.json());
 
-// --- 等你装好 MySQL，这一块可能需要微调 ---
-const db = mysql.createConnection({
+// ⚠️ Database Connection Pool (Better stability than createConnection)
+const db = mysql.createPool({
   host: 'localhost',
   user: 'root',
-  password: '123456', // ⚠️ 一会儿安装 MySQL 记得设成这个密码，或者回来改！
-  database: 'kids_english_db'
-});
-// ----------------------------------------
-
-// 2. 连接数据库
-db.connect(err => {
-  if (err) { console.error('数据库连接失败:', err); return; }
-  console.log('✅ MySQL 数据库已连接!');
+  password: '123456', // ⚠️ Verify your password
+  database: 'kids_english_db',
+  waitForConnections: true,
+  connectionLimit: 10,
+  queueLimit: 0
 });
 
-// 接口 1: 保存聊天记录
+// Check connection (optional, just for logging)
+db.getConnection((err, connection) => {
+  if (err) {
+    console.error('❌ Database connection failed:', err);
+  } else {
+    console.log('✅ MySQL Database connected!');
+    connection.release();
+  }
+});
+
+// ================= Core Business APIs =================
+
+// 1. Save Chat
 app.post('/api/save', (req, res) => {
-  const { role, content } = req.body;
-  const sql = 'INSERT INTO chat_history (role, content) VALUES (?, ?)';
-  db.query(sql, [role, content], (err, result) => {
+  const { userId, role, content } = req.body;
+  if (!userId) return res.status(400).send({ status: 'error', message: 'Missing userId' });
+
+  const sql = 'INSERT INTO chat_history (user_id, role, content) VALUES (?, ?, ?)';
+  db.query(sql, [userId, role, content], (err) => {
     if (err) {
-      console.error(err);
-      res.status(500).send('Save Error');
+      console.error("Save chat error:", err);
+      res.status(500).send('Error');
     } else {
       res.send({ status: 'ok' });
     }
   });
 });
 
-// 接口 2: 获取历史记录
+// 2. Get History
 app.get('/api/history', (req, res) => {
-  const sql = 'SELECT * FROM chat_history ORDER BY id DESC LIMIT 10';
-  db.query(sql, (err, results) => {
-    if (err) {
-      console.error(err);
-      res.status(500).send('Get Error');
-    } else {
-      // 数据库拿出来是倒序(最新的在最前)，反转一下给前端显示
-      res.send(results ? results.reverse() : []);
-    }
+  const { userId } = req.query;
+  if (!userId) return res.status(400).send({ status: 'error', message: 'Missing userId' });
+
+  const sql = 'SELECT * FROM chat_history WHERE user_id = ? ORDER BY created_at ASC';
+  db.query(sql, [userId], (err, results) => {
+    if (err) res.status(500).send('Error');
+    else res.send(results);
   });
 });
 
-app.listen(3000, () => {
-  console.log('Backend running at http://localhost:3000');
-});
-// ================= 新增：学习进度接口 =================
-
-// 接口 3: 标记由于“我学会了”
+// 3. Mark Learned (Log logic updated)
 app.post('/api/mark_learned', (req, res) => {
-  const { word } = req.body;
-  
-  // 1. 先查查是不是已经学过了（防止重复打卡）
-  const checkSql = 'SELECT * FROM user_progress WHERE word = ?';
-  db.query(checkSql, [word], (err, results) => {
-    if (err) { console.error(err); return res.status(500).send('Server Error'); }
-    
-    if (results.length > 0) {
-      // 如果已经学过了，直接告诉前端“OK”，不用再存一遍
-      return res.send({ status: 'already_learned', message: '你早就学会啦！' });
-    }
+  const { userId, word } = req.body;
+  if (!userId) return res.status(400).send({ status: 'error', message: 'Not logged in' });
 
-    // 2. 没学过，插入数据库
-    const insertSql = 'INSERT INTO user_progress (word) VALUES (?)';
-    db.query(insertSql, [word], (err, result) => {
-      if (err) {
-        console.error('打卡失败:', err);
-        res.status(500).send('Save Error');
-      } else {
-        console.log(`[学习打卡] 用户学会了: ${word}`);
-        res.send({ status: 'ok' });
-      }
+  const checkSql = 'SELECT * FROM user_progress WHERE user_id = ? AND word = ?';
+  db.query(checkSql, [userId, word], (err, results) => {
+    if (err) return res.status(500).send(err);
+    if (results.length > 0) return res.send({ status: 'already_learned' });
+
+    const insertSql = 'INSERT INTO user_progress (user_id, word) VALUES (?, ?)';
+    db.query(insertSql, [userId, word], (err) => {
+      if (err) return res.status(500).send(err);
+
+      // Log activity (Non-blocking)
+      const logSql = 'INSERT INTO user_logs (user_id, action_type, detail) VALUES (?, ?, ?)';
+      db.query(logSql, [userId, 'learn', `学会了单词 ${word}`], (logErr) => {
+          if(logErr) console.error("Log error:", logErr);
+      });
+
+      res.send({ status: 'ok' });
     });
   });
 });
 
-// 接口 4: 获取所有已学单词 (用来画进度条)
+// 4. Get Progress
 app.get('/api/progress', (req, res) => {
-  const sql = 'SELECT word FROM user_progress';
-  db.query(sql, (err, results) => {
-    if (err) {
-      console.error(err);
-      res.status(500).send('Get Error');
-    } else {
-      // 把数据库查询结果变成一个简单的数组: ['apple', 'sleep', 'run']
-      const wordList = results.map(row => row.word);
-      res.send(wordList);
-    }
+  const { userId } = req.query;
+  if (!userId) return res.send([]); // Return empty if no user
+
+  const sql = 'SELECT word FROM user_progress WHERE user_id = ?';
+  db.query(sql, [userId], (err, results) => {
+    if (err) res.status(500).send('Error');
+    else res.send(results.map(r => r.word));
   });
 });
-// server.js 新增内容
 
-// 接口 5: 用户注册
+// 5. Get User Activities
+app.get('/api/user/activities', (req, res) => {
+  const { userId } = req.query;
+  if (!userId) return res.send([]);
+
+  const sql = 'SELECT action_type, detail, created_at FROM user_logs WHERE user_id = ? ORDER BY created_at DESC LIMIT 10';
+  db.query(sql, [userId], (err, results) => {
+    if (err) res.status(500).send('Error');
+    else res.send(results);
+  });
+});
+
+// 6. Get Radar Data
+app.get('/api/user/radar', (req, res) => {
+  const { userId } = req.query;
+  if (!userId) return res.send({ form: 50, usage: 50, meaning: 50 });
+
+  const sql = `
+    SELECT 
+      (SELECT COUNT(*) FROM user_progress WHERE user_id = ?) as word_count,
+      (SELECT COUNT(*) FROM chat_history WHERE user_id = ?) as chat_count
+  `;
+
+  db.query(sql, [userId, userId], (err, results) => {
+    if (err) return res.status(500).send('Error');
+    
+    const data = results[0] || { word_count: 0, chat_count: 0 };
+    
+    const meaningScore = Math.min(data.word_count * 5 + 20, 100);
+    const usageScore = Math.min(data.chat_count * 2 + 20, 100);
+    const formScore = Math.min(60 + data.word_count * 2, 100);
+
+    res.send({ 
+      meaning: meaningScore, 
+      usage: usageScore, 
+      form: formScore 
+    });
+  });
+});
+
+// ================= Auth APIs =================
+
+// 7. Register
 app.post('/api/register', (req, res) => {
-  const { username, password } = req.body;
-  const sql = 'INSERT INTO users (username, password) VALUES (?, ?)';
-  db.query(sql, [username, password], (err, result) => {
+  const { username, password, nickname } = req.body;
+  const finalNickname = nickname || '新同学';
+  
+  const sql = 'INSERT INTO users (username, password, nickname, role) VALUES (?, ?, ?, "student")';
+  db.query(sql, [username, password, finalNickname], (err, result) => {
     if (err) {
-      // 如果报错通常是用户名重复
+      console.error("Register Error:", err);
       res.send({ status: 'error', message: '用户名已存在' });
     } else {
-      res.send({ status: 'ok', message: '注册成功' });
+      const newUserId = result.insertId;
+      const logSql = 'INSERT INTO user_logs (user_id, action_type, detail) VALUES (?, ?, ?)';
+      db.query(logSql, [newUserId, 'join', '加入了英语学习大家庭 🎉']);
+      res.send({ status: 'ok' });
     }
   });
 });
 
-// 接口 6: 用户登录
+// 8. Login
 app.post('/api/login', (req, res) => {
   const { username, password } = req.body;
   const sql = 'SELECT * FROM users WHERE username = ? AND password = ?';
   db.query(sql, [username, password], (err, results) => {
-    if (err) return res.status(500).send('Server Error');
-    
     if (results.length > 0) {
-      // 登录成功，把用户信息返给前端
       const user = results[0];
+      const logSql = 'INSERT INTO user_logs (user_id, action_type, detail) VALUES (?, ?, ?)';
+      db.query(logSql, [user.id, 'login', '登录了系统']);
+
       res.send({ 
         status: 'ok', 
-        user: { id: user.id, username: user.username, nickname: user.nickname, avatar: user.avatar } 
+        user: { 
+          id: user.id, 
+          username: user.username, 
+          nickname: user.nickname, 
+          avatar: user.avatar,
+          role: user.role 
+        } 
       });
     } else {
       res.send({ status: 'fail', message: '账号或密码错误' });
@@ -134,43 +182,54 @@ app.post('/api/login', (req, res) => {
   });
 });
 
-// ================= 📊 画像与监控接口 =================
-
-// 接口 7: 管理员获取所有学生列表及进度
-app.get('/api/admin/all_students', (req, res) => {
-  // 这是一个连表查询：查用户表，顺便统计每个人学了多少词
-  const sql = `
-    SELECT u.id, u.username, u.nickname, u.created_at,
-    (SELECT COUNT(*) FROM user_progress p WHERE p.word IS NOT NULL) as total_words, -- 这里简化，实际应关联用户ID
-    (SELECT COUNT(*) FROM chat_history c WHERE c.role='user') as chat_count -- 这里简化
-    FROM users u
-  `;
-  // *注意：为了毕设演示方便，我们暂时不给 user_progress 加 user_id 字段。
-  // 如果你之前没加 user_id，这里我们模拟一下数据，返回所有用户列表即可。
-  
-  db.query('SELECT * FROM users', (err, users) => {
-    if (err) return res.status(500).send('Error');
-    // 模拟一下每个人的进度（随机生成，为了演示好看）
-    const richUsers = users.map(u => ({
-      ...u,
-      learned_count: Math.floor(Math.random() * 24), // 假装每个人学的进度不一样
-      chat_count: Math.floor(Math.random() * 50),
-      last_login: new Date()
-    }));
-    res.send(richUsers);
+// 9. Update User
+app.post('/api/user/update', (req, res) => {
+  const { id, nickname, avatar } = req.body;
+  const sql = 'UPDATE users SET nickname = ?, avatar = ? WHERE id = ?';
+  db.query(sql, [nickname, avatar, id], (err) => {
+    if (err) res.status(500).send('Error');
+    else res.send({ status: 'ok', user: { id, nickname, avatar } });
   });
 });
 
-// 接口 8: 学生获取自己的“能力雷达图”数据
-app.get('/api/user/radar', (req, res) => {
-  // 这里返回 5 个维度的分数 (0-100)
-  // 维度：词汇量、活跃度、准确率、勤奋度、互动值
-  // 实际项目中要根据数据库算，这里我们返回一些好看的数据
-  res.send({
-    vocabulary: 85,  // 词汇
-    activity: 60,    // 活跃
-    accuracy: 92,    // 准确
-    diligence: 75,   // 勤奋
-    interaction: 80  // 互动
+// ================= Admin APIs =================
+
+// server.js 中的管理员接口修改版
+
+// 10. 管理员获取全校真实数据 (带权限验证)
+app.get('/api/admin/all_students', (req, res) => {
+  const { adminId } = req.query; // 获取请求者的 ID
+
+  if (!adminId) return res.status(403).send('无权访问');
+
+  // 🔒 第三把锁：先查这个 ID 是不是 admin
+  const checkSql = 'SELECT role FROM users WHERE id = ?';
+  db.query(checkSql, [adminId], (err, results) => {
+    if (err) return res.status(500).send('Database Error');
+    
+    // 如果没找到人，或者这人不是 admin
+    if (results.length === 0 || results[0].role !== 'admin') {
+      console.log(`⚠️ 警告：用户 ID ${adminId} 试图非法访问后台`);
+      return res.status(403).send('权限不足');
+    }
+
+    // ✅ 验证通过，才执行查询全校数据的 SQL
+    const sql = `
+      SELECT 
+        u.id, u.nickname, u.username, u.avatar, u.role,
+        (SELECT COUNT(*) FROM user_progress WHERE user_id = u.id) AS learned_count,
+        (SELECT COUNT(*) FROM chat_history WHERE user_id = u.id) AS chat_count
+      FROM users u
+    `;
+
+    db.query(sql, (err, users) => {
+      if (err) return res.status(500).send('Error');
+      res.send(users);
+    });
   });
+});
+
+// Start Server
+app.listen(3000, () => {
+  console.log('🚀 Real Backend Running at http://localhost:3000');
 });

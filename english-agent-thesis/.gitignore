@@ -34,3 +34,7 @@ coverage
 
 # Vitest
 __screenshots__/
+
+# 忽略后端的依赖包
+english-server/node_modules
+english-server/.env
